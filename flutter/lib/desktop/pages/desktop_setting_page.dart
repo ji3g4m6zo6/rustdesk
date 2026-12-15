@@ -1463,6 +1463,7 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
     bool enabled = !locked;
     return _Card(title: 'Security', children: [
       shareRdp(context, enabled),
+      if (isWindows) esp32Port(enabled),
       _OptionCheckBox(context, 'Deny LAN discovery', 'enable-lan-discovery',
           reverse: true, enabled: enabled),
       ...directIp(context),
@@ -1504,6 +1505,85 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
             ],
           ).marginOnly(left: _kCheckBoxLeftMargin),
           onTap: enabled ? () => onChanged(!value) : null),
+    );
+  }
+
+  Widget esp32Port(bool enabled) {
+    final port = bind.mainGetOptionSync(key: kOptionEsp32HidPort);
+    final label = port.isEmpty
+        ? translate('Off')
+        : port == 'auto'
+            ? '${translate("Auto")} (CP210x)'
+            : port;
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: TextButton(
+        child: Text('${translate("ESP32 BLE HID")}  $label'),
+        onPressed: enabled && !isOptionFixed(kOptionEsp32HidPort)
+            ? () {
+                var mode = port.isEmpty || port == 'auto' ? port : 'custom';
+                var manual = mode == 'custom' ? port : '';
+                gFFI.dialogManager.show((refresh, close, context) {
+                  final value = mode == 'custom' ? manual : mode;
+                  final number =
+                      int.tryParse(value.length > 3 ? value.substring(3) : '');
+                  final valid = mode != 'custom' ||
+                      (number != null &&
+                          number > 0 &&
+                          number <= 65535 &&
+                          value == 'COM$number');
+                  return CustomAlertDialog(
+                    title: Text(translate('ESP32 BLE HID')),
+                    content: SizedBox(
+                      width: 320,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          for (final choice in const {
+                            '': 'Off',
+                            'auto': 'Auto',
+                            'custom': 'Custom',
+                          }.entries)
+                            _Radio<String>(context,
+                                value: choice.key,
+                                groupValue: mode,
+                                label: choice.value,
+                                onChanged: (v) => refresh(() => mode = v)),
+                          if (mode == 'custom')
+                            TextFormField(
+                              initialValue: manual,
+                              autofocus: true,
+                              decoration: InputDecoration(
+                                  labelText: translate('ESP32 serial port'),
+                                  hintText: 'COM3'),
+                              onChanged: (text) => refresh(
+                                  () => manual = text.trim().toUpperCase()),
+                            ),
+                          if (mode != '')
+                            Text(
+                                '${mode == "auto" ? "CP210x  ·  " : ""}${translate("Keyboard mode")}  ${translate("Map mode")}')
+                                .marginOnly(top: 12),
+                        ],
+                      ),
+                    ),
+                    actions: [
+                      dialogButton('Cancel', onPressed: close),
+                      dialogButton('OK',
+                          onPressed: valid
+                              ? () async {
+                                  await bind.mainSetOption(
+                                      key: kOptionEsp32HidPort, value: value);
+                                  close();
+                                  if (mounted) setState(() {});
+                                }
+                              : null),
+                    ],
+                  );
+                });
+              }
+            : null,
+      ),
     );
   }
 

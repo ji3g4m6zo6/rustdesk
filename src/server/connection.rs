@@ -75,6 +75,9 @@ use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use crate::virtual_display_manager;
 pub type Sender = mpsc::UnboundedSender<(Instant, Arc<Message>)>;
 
+#[cfg(windows)]
+mod esp32_hid;
+
 #[cfg(target_os = "linux")]
 mod linux_terminal;
 mod trusted_devices;
@@ -381,6 +384,8 @@ impl TerminalUserToken {
     }
 }
 pub struct Connection<'a> {
+    #[cfg(windows)]
+    esp32_hid: esp32_hid::Input,
     inner: ConnInner,
     display_idx: usize,
     stream: &'a mut Stream,
@@ -619,6 +624,8 @@ impl Connection<'_> {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         let tx_cloned = tx.clone();
         let mut conn = Connection {
+            #[cfg(windows)]
+            esp32_hid: Default::default(),
             inner: ConnInner {
                 id,
                 tx: Some(tx),
@@ -867,6 +874,10 @@ impl Connection<'_> {
                             }
                             if &name == "keyboard" {
                                 conn.keyboard = enabled;
+                                #[cfg(windows)]
+                                if !enabled {
+                                    conn.esp32_hid = Default::default();
+                                }
                                 conn.send_permission(Permission::Keyboard, enabled).await;
                                 // Until authorized, only record the value; try_sub_monitor_services subscribes from it.
                                 if let Some(s) = conn.server.upgrade().filter(|_| conn.authorized) {
@@ -1251,6 +1262,8 @@ impl Connection<'_> {
                     }
                 }
                 _ = second_timer.tick() => {
+                    #[cfg(windows)]
+                    conn.sync_esp32_hid().await;
                     #[cfg(windows)]
                     conn.portable_check();
                     #[cfg(windows)]
@@ -2357,6 +2370,8 @@ impl Connection<'_> {
         } else if sub_service {
             if !wait_session_id_confirm {
                 self.try_sub_monitor_services();
+                #[cfg(windows)]
+                self.sync_esp32_hid().await;
             }
         }
         true
@@ -2599,6 +2614,15 @@ impl Connection<'_> {
         simulate: bool,
         show_cursor: bool,
     ) {
+        #[cfg(windows)]
+        let simulate = if simulate && self.esp32_hid.mouse(&msg) {
+            if !show_cursor {
+                return;
+            }
+            false
+        } else {
+            simulate
+        };
         self.tx_input
             .send(MessageInput::Mouse(InputMouse {
                 msg,
@@ -2622,6 +2646,10 @@ impl Connection<'_> {
     #[inline]
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     fn input_key(&self, msg: KeyEvent, press: bool) {
+        #[cfg(windows)]
+        if self.esp32_hid.key(&msg, press) {
+            return;
+        }
         // to-do: if is the legacy mode, and the key is function key "LockScreen".
         // Switch to the primary display.
         self.tx_input.send(MessageInput::Key((msg, press))).ok();
@@ -5220,6 +5248,10 @@ impl Connection<'_> {
         if let Ok(q) = o.disable_keyboard.enum_value() {
             if q != BoolOption::NotSet {
                 self.disable_keyboard = q == BoolOption::Yes;
+                #[cfg(windows)]
+                if self.disable_keyboard {
+                    self.esp32_hid = Default::default();
+                }
                 if let Some(s) = self.server.upgrade() {
                     s.write().unwrap().subscribe(
                         super::clipboard_service::NAME,
@@ -5547,7 +5579,10 @@ impl Connection<'_> {
         }
         self.closed = true;
         #[cfg(windows)]
-        self.privacy_preparation.take();
+        {
+            self.esp32_hid = Default::default();
+            self.privacy_preparation.take();
+        }
         // If voice A,B -> C, and A,B has voice call
         // B disconnects, C will reset the voice call input.
         //
